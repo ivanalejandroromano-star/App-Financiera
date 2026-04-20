@@ -35,14 +35,12 @@ import {
   InvestmentVehicle
 } from '@/src/types';
 import { formatCurrency, cn, parseNumeric } from '@/src/lib/utils';
-import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, updateDoc, getDocs, writeBatch, getDoc, serverTimestamp } from 'firebase/firestore';
+import { isForeignCurrencyCost, calculateInstrumentPnL } from '@/src/lib/pnlLogic';
+import { collection, onSnapshot, addDoc, deleteDoc, doc, query, orderBy, updateDoc, getDocs, writeBatch, getDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db } from '@/src/lib/firebase';
 import { useAuth } from '@/src/components/AuthProvider';
 
-function isForeignCurrencyCost(exchangeProps?: { operationCurrency: string }) {
-  if (!exchangeProps) return false;
-  return exchangeProps.operationCurrency === 'USD' || exchangeProps.operationCurrency === 'USDT';
-}
+
 
 interface InvestmentsProps {
   exchanges: Exchange[];
@@ -233,6 +231,44 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
     }
   };
 
+  // TAREA B: Migrar datos antiguos
+  const handleMigrateLegacyTxns = async () => {
+    if (!user || !selectedExchangeId) return;
+    if (!window.confirm('Esto rellena createdAt en transacciones viejas y recalcula todos los instrumentos. ¿Continuar?')) return;
+
+    setIsRebalancing(true);
+    let fixed = 0;
+    try {
+      const instSnap = await getDocs(collection(db, 'users', user.uid, 'exchanges', selectedExchangeId, 'instruments'));
+      for (const instDoc of instSnap.docs) {
+        const txSnap = await getDocs(collection(instDoc.ref, 'transactions'));
+        // agrupar por date, mantener orden del snapshot dentro del grupo
+        const byDate: Record<string, typeof txSnap.docs> = {};
+        txSnap.docs.forEach(d => {
+          const date = (d.data() as Transaction).date || '1970-01-01';
+          (byDate[date] ||= []).push(d);
+        });
+        for (const [date, docs] of Object.entries(byDate)) {
+          for (let i = 0; i < docs.length; i++) {
+            const d = docs[i];
+            if ((d.data() as any).createdAt) continue;
+            const synthetic = new Date(date + 'T12:00:00Z');
+            synthetic.setSeconds(synthetic.getSeconds() + i);
+            await updateDoc(d.ref, { createdAt: Timestamp.fromDate(synthetic) });
+            fixed++;
+          }
+        }
+        await rebalanceInstrument(instDoc.id);
+      }
+      alert(`Migración completada. Transacciones corregidas: ${fixed}. Instrumentos recalculados.`);
+    } catch (e) {
+      console.error(e);
+      alert('Error en la migración. Ver consola.');
+    } finally {
+      setIsRebalancing(false);
+    }
+  };
+
   const rebalanceInstrument = async (instId: string, providedExchangeData?: Exchange) => {
     if (!selectedExchangeId || !user) return;
     
@@ -246,10 +282,15 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
     const isForeign = isForeignCurrencyCost(exchangeData);
 
     const snap = await getDocs(collection(db, 'users', user.uid, 'exchanges', selectedExchangeId, 'instruments', instId, 'transactions'));
-    const txs = snap.docs.map(d => ({ id: d.id, ...d.data() } as Transaction));
     
-    // TASK 1: Stable multi-level sort (Date -> createdAt)
-    txs.sort((a, b) => {
+    // TAREA A: Fallback robusto capturando index original
+    const indexed = snap.docs.map((d, i) => ({
+      id: d.id,
+      _origIndex: i,
+      ...(d.data() as Omit<Transaction, 'id'>)
+    }));
+
+    indexed.sort((a, b) => {
       if (a.date !== b.date) return a.date.localeCompare(b.date);
       const getMillis = (val: any) => {
         if (!val) return 0;
@@ -259,81 +300,31 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
       const ta = getMillis(a.createdAt);
       const tb = getMillis(b.createdAt);
       if (ta !== tb) return ta - tb;
-      return (a.id || '').localeCompare(b.id || '');
+      // TASK A Fallback
+      return a._origIndex - b._origIndex;
     });
+
+    const txs = indexed.map(({_origIndex, ...t}) => t as Transaction);
     
-    let qty = 0;
-    let totalCost = 0;
-    let totalCostARS = 0;
-    let totalRealizedPnL = 0; // Always in ARS for Task 3
-    let hasIntegrityErrors = false;
+    // TAREA 1-7: Centralized Logic
+    const results = calculateInstrumentPnL(txs, isForeign);
 
-    // PASE 1: Accumulator (Tasks 1, 3, 4b, 5, 7)
-    for (const tx of txs) {
-      const tQty = tx.quantity || 0;
-      const tPrice = tx.price || 0;
-      const tRate = tx.exchangeRate || 1;
-      
-      // TASK 7: Mark review if rate is missing for non-ARS ops
-      if (isForeign && (!tx.exchangeRate || tx.exchangeRate === 0)) {
-        if (!tx.needsReview) {
-          await updateDoc(doc(db, 'users', user.uid, 'exchanges', selectedExchangeId, 'instruments', instId, 'transactions', tx.id!), { needsReview: true });
-        }
-        continue; // Exclude from calculation
-      }
-
-      const tTotal = tx.total || (tQty * tPrice); 
-      const tTotalARS = isForeign ? tTotal * tRate : tTotal;
-
-      if (tx.type === 'compra' || tx.type === 'constitucion') {
-        qty += tQty;
-        totalCost += tTotal;
-        totalCostARS += tTotalARS;
-      } else if (tx.type === 'venta' || tx.type === 'cancelacion') {
-        // TASK 4b: Validate sale <= holding
-        if (tQty > qty + 0.00000001) { 
-          console.warn("Venta inválida excede tenencia", tx.id);
-          hasIntegrityErrors = true;
-          continue; // Skip invalid txn
-        }
-        
-        const ppcARS = qty > 0 ? totalCostARS / qty : 0;
-        const ppc = qty > 0 ? totalCost / qty : 0;
-        
-        // TASK 3: Realized PnL always in ARS
-        const pnlARS = tTotalARS - (ppcARS * tQty);
-        totalRealizedPnL += pnlARS;
-        
-        qty -= tQty;
-        // Adjust cost basis
-        totalCost = qty > 0 ? ppc * qty : 0;
-        totalCostARS = qty > 0 ? ppcARS * qty : 0;
-      }
-    }
-
-    const ppc = qty > 0 ? totalCost / qty : 0;
-    const ppcARS = qty > 0 ? totalCostARS / qty : 0;
-
-    // PASE 2: determine lastPrice (Task 2)
-    let ut = 0;
-    const lastUpdate = [...txs].reverse().find(t => t.type === 'actualizacion');
-    if (lastUpdate && lastUpdate.price) {
-      ut = lastUpdate.price;
-    } else {
-      const lastOp = [...txs].reverse().find(t => t.type === 'compra' || t.type === 'venta' || t.type === 'constitucion');
-      if (lastOp && lastOp.price) {
-        ut = lastOp.price;
+    // Update transactions that need review
+    for (const txId of results.needsReviewTxIds) {
+      const tx = txs.find(t => t.id === txId);
+      if (tx && !tx.needsReview) {
+        await updateDoc(doc(db, 'users', user.uid, 'exchanges', selectedExchangeId, 'instruments', instId, 'transactions', txId), { needsReview: true });
       }
     }
 
     await updateDoc(doc(db, 'users', user.uid, 'exchanges', selectedExchangeId, 'instruments', instId), {
-      qty,
-      ppc,
-      ppcARS,
-      totalRealizedPnL,
-      lastPrice: ut,
-      lastUpdated: new Date().toISOString(),
-      hasIntegrityErrors
+      qty: results.qty,
+      ppc: results.ppc,
+      ppcARS: results.ppcARS,
+      totalRealizedPnL: results.totalRealizedPnL,
+      lastPrice: results.lastPrice,
+      hasIntegrityErrors: results.hasIntegrityErrors,
+      lastUpdated: new Date().toISOString()
     });
   };
 
@@ -427,7 +418,8 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
           const instData = instDoc.data();
           const targetInstRef = doc(collection(exRef, 'instruments'));
           
-          let instType = iType;
+          // TASK D: Corregir migración
+          let instType: InstrumentType = 'Acciones';
           if (v.type === 'Crypto') instType = 'Cripto';
           else if (instData.type === 'Cedears') instType = 'CEDEARs';
           else instType = 'Acciones';
@@ -441,7 +433,10 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
             dollarReference: dolRef,
             qty: instData.balance || 0,
             ppc: instData.netInvestment && instData.balance ? instData.netInvestment / instData.balance : 0,
-            totalRealizedPnL: 0
+            ppcARS: 0,
+            totalRealizedPnL: 0,
+            lastPrice: instData.lastPrice || 0,
+            lastUpdated: new Date().toISOString()
           });
           
           // Migrate Transactions
@@ -851,6 +846,7 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
                                 <strong className="text-brand-primary uppercase">Guía de Auditoría:</strong> Si ves saldos o PnL irreales (ej. BTC 20,182), elimina transacciones erróneas en el historial abajo.
                               </p>
                            </div>
+                        <div className="flex gap-2">
                            <button 
                              onClick={handleRecalculateAll} 
                              disabled={isRebalancing}
@@ -862,6 +858,18 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
                              {isRebalancing ? <RefreshCw size={10} className="animate-spin" /> : null}
                              {isRebalancing ? 'Calculando...' : 'Recalcular todo'}
                            </button>
+                           <button 
+                             onClick={handleMigrateLegacyTxns} 
+                             disabled={isRebalancing}
+                             className={cn(
+                               "px-4 py-2 text-white text-[9px] font-black uppercase rounded-xl shadow-lg transition-all flex items-center gap-2",
+                               isRebalancing ? "bg-brand-muted cursor-not-allowed" : "bg-amber-600 shadow-amber-600/20 hover:bg-amber-700 active:scale-95"
+                             )}
+                           >
+                              {isRebalancing ? <RefreshCw size={10} className="animate-spin" /> : null}
+                              Migrar datos antiguos
+                           </button>
+                        </div>
                         </div>
                        <div className="flex gap-4 text-[10px] font-black text-brand-muted-2 uppercase tracking-widest">
                           <span>{selectedExchange.type}</span>
@@ -951,6 +959,12 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
                          <div className="sleek-card rounded-[40px] p-8 bg-brand-text text-white relative shadow-2xl">
                             <span className="text-[10px] font-black uppercase opacity-40">Valuación Actual</span>
                             <div className="text-3xl font-black font-mono mt-2 mb-8">{formatCurrency(currentStats?.valARS || 0)}</div>
+                            {selectedInstrument.hasIntegrityErrors && (
+                              <div className="mb-4 p-3 bg-red-500/20 text-red-200 rounded-2xl flex items-center gap-3 border border-red-500/40">
+                                <AlertTriangle size={18}/>
+                                <span className="text-[10px] font-black uppercase tracking-wider">⚠ Errores de integridad — revisar historial</span>
+                              </div>
+                            )}
                             <div className="grid grid-cols-2 gap-4">
                                <div><div className="text-[9px] font-bold opacity-40">TENENCIA</div><div className="text-sm font-black font-mono">{selectedInstrument.qty.toLocaleString()}</div></div>
                                <div><div className="text-[9px] font-bold opacity-40">PPC</div><div className="text-sm font-black font-mono">{selectedInstrument.ppc.toLocaleString()}</div></div>
@@ -1069,7 +1083,10 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
                              </div>
                             <div className="divide-y divide-brand-bg max-h-[400px] overflow-y-auto">
                                 {transactions.sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime()).map(tx => (
-                                  <div key={tx.id} className="p-6 flex items-center justify-between group hover:bg-brand-bg/30 transition-all">
+                                  <div key={tx.id} className={cn(
+                                    "p-6 flex items-center justify-between group transition-all",
+                                    tx.needsReview ? "bg-amber-50 hover:bg-amber-100" : "hover:bg-brand-bg/30"
+                                  )}>
                                      <div className="flex items-center gap-4">
                                         <div className={cn(
                                           "h-10 w-10 rounded-xl flex items-center justify-center font-black text-[10px]", 
@@ -1081,7 +1098,12 @@ export function InvestmentsView({ exchanges, legacyVehicles, rates, onAddExchang
                                         <div>
                                            <div className="text-[10px] font-black uppercase tracking-tight flex items-center gap-2">
                                              {tx.type}
-                                             {tx.needsReview && <span className="px-1 py-0.5 bg-red-100 text-red-600 text-[7px] rounded-sm">Revisar</span>}
+                                             {tx.needsReview && (
+                                               <div className="flex items-center gap-1 text-amber-600" title="Falta tipo de cambio">
+                                                 <AlertTriangle size={10} />
+                                                 <span className="text-[7px] font-black uppercase tracking-tight">Revisar</span>
+                                               </div>
+                                             )}
                                            </div>
                                            <div className="text-[9px] text-brand-muted-2 font-bold">{tx.date}</div>
                                         </div>
