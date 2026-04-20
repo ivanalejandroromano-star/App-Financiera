@@ -1,0 +1,167 @@
+{
+  "entities": {
+    "Income": {
+      "title": "Income",
+      "description": "Monthly income record",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "amount": { "type": "number" },
+        "month": { "type": "string", "description": "Format YYYY-MM" }
+      },
+      "required": ["name", "amount", "month"]
+    },
+    "FixedExpense": {
+      "title": "Fixed Expense",
+      "description": "Monthly recurring fixed expense",
+      "type": "object",
+      "properties": {
+        "day": { "type": "integer" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "month": { "type": "string", "description": "Format YYYY-MM" }
+      },
+      "required": ["day", "description", "amount", "month"]
+    },
+    "VariableExpense": {
+      "title": "Variable Expense",
+      "description": "One-off variable expense",
+      "type": "object",
+      "properties": {
+        "day": { "type": "integer" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "amount": { "type": "number" },
+        "month": { "type": "string", "description": "Format YYYY-MM" }
+      },
+      "required": ["day", "category", "amount", "month"]
+    },
+    "InstallmentPlan": {
+      "title": "Installment Plan",
+      "description": "Credit card installment plan",
+      "type": "object",
+      "properties": {
+        "description": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "installments": { "type": "integer" },
+        "startMonth": { "type": "string" },
+        "bank": { "type": "string" }
+      },
+      "required": ["description", "totalAmount", "installments", "startMonth", "bank"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Recurring subscription (streaming, etc)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "amount": { "type": "number" },
+        "type": { "type": "string", "enum": ["pesos", "usd"] },
+        "dollarRate": { "type": "number" },
+        "bank": { "type": "string" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "amount", "type", "active"]
+    },
+    "Exchange": {
+      "title": "Exchange",
+      "description": "An account or platform for investments (Binance, Balanz, etc)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["Cripto", "Broker", "Banco", "Billetera virtual"] },
+        "operationCurrency": { "type": "string", "enum": ["ARS", "USD", "USDT"] },
+        "dashboardCurrency": { "type": "string", "enum": ["ARS", "USD"] },
+        "dollarReference": { "type": "string", "enum": ["blue", "oficial", "tarjeta", "crypto", "mep", "ccl"] },
+        "totalBalanceARS": { "type": "number" }
+      },
+      "required": ["name", "type", "operationCurrency", "dashboardCurrency", "dollarReference"]
+    },
+    "Instrument": {
+      "title": "Instrument",
+      "description": "Specific asset within an exchange (BTC, AAPL, Plazo Fijo)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "ticker": { "type": "string" },
+        "type": { "type": "string" },
+        "dollarReference": { "type": "string" },
+        "qty": { "type": "number" },
+        "ppc": { "type": "number" },
+        "totalRealizedPnL": { "type": "number" },
+        "lastPrice": { "type": "number" },
+        "lastUpdated": { "type": "string" }
+      },
+      "required": ["name", "type"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Operation within an instrument",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "date": { "type": "string" },
+        "quantity": { "type": "number" },
+        "price": { "type": "number" },
+        "total": { "type": "number" },
+        "exchangeRate": { "type": "number" },
+        "tna": { "type": "number" },
+        "dueDate": { "type": "string" },
+        "uvaInitialValue": { "type": "number" },
+        "uvaFinalValue": { "type": "number" },
+        "interestEarned": { "type": "number" },
+        "realizedPnL": { "type": "number" }
+      },
+      "required": ["type", "date"]
+    },
+    "Settings": {
+      "title": "Settings",
+      "description": "User budget percentages",
+      "type": "object",
+      "properties": {
+        "pctFixed": { "type": "integer" },
+        "pctVariable": { "type": "integer" },
+        "pctSavings": { "type": "integer" }
+      },
+      "required": ["pctFixed", "pctVariable", "pctSavings"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/income/{incomeId}": {
+      "schema": "Income",
+      "description": "User income records"
+    },
+    "/users/{userId}/fixed_expenses/{expenseId}": {
+      "schema": "FixedExpense",
+      "description": "User fixed expenses"
+    },
+    "/users/{userId}/variable_expenses/{expenseId}": {
+      "schema": "VariableExpense",
+      "description": "User variable expenses"
+    },
+    "/users/{userId}/installment_plans/{planId}": {
+      "schema": "InstallmentPlan",
+      "description": "User installment plans"
+    },
+    "/users/{userId}/subscriptions/{subId}": {
+      "schema": "Subscription",
+      "description": "User subscriptions"
+    },
+    "/users/{userId}/exchanges/{exchangeId}": {
+      "schema": "Exchange",
+      "description": "User investment exchanges"
+    },
+    "/users/{userId}/exchanges/{exchangeId}/instruments/{instId}": {
+      "schema": "Instrument",
+      "description": "Instruments within an exchange"
+    },
+    "/users/{userId}/exchanges/{exchangeId}/instruments/{instId}/transactions/{txId}": {
+      "schema": "Transaction",
+      "description": "Transactions within an instrument"
+    },
+    "/users/{userId}/settings/config": {
+      "schema": "Settings",
+      "description": "User budget settings"
+    }
+  }
+}

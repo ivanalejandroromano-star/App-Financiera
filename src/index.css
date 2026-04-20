@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-bg: #f4f7fe;
+  --color-brand-card: #ffffff;
+  --color-brand-sidebar: #1e1e2d;
+  --color-brand-muted: #f1f3f9;
+  --color-brand-muted-2: #7c8db5;
+  --color-brand-primary: #435ebe;
+  --color-brand-secondary: #3b52a7;
+  --color-brand-text: #25233c;
+  
+  --font-sans: "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+}
+
+:root {
+  background-color: var(--color-brand-bg);
+  color: var(--color-brand-text);
+}
+
+.sleek-card {
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(151, 164, 194, 0.15);
+  border: 1px solid rgba(151, 164, 194, 0.1);
+}
+
+.sleek-sidebar-item {
+  color: #7c8db5;
+  transition: all 0.2s;
+}
+
+.sleek-sidebar-item.active {
+  background: rgba(67, 94, 190, 0.15);
+  color: #435ebe;
+}

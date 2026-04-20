@@ -1,0 +1,6 @@
+{
+  "name": "FinanceFlow - Personal Expenses",
+  "description": "A modern, real-time personal finance manager with dashboard, expenses tracking, installment plans, and a sophisticated three-level investment hierarchy (Exchange -> Instrument -> Operations), powered by Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["Dashboard", "Expenses Tracking", "Investment Portfolio", "Real-time Sync", "AI Financial Insights"]
+}

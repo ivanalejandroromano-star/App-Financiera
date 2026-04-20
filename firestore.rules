@@ -1,0 +1,217 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Entity Validations ---
+    function isValidIncome(data) {
+      return data.keys().hasAll(['name', 'amount', 'month']) &&
+             data.name is string && data.name.size() > 0 &&
+             data.amount is number && 
+             data.month is string;
+    }
+
+    function isValidFixedExpense(data) {
+      return data.keys().hasAll(['day', 'description', 'amount', 'month']) &&
+             data.day is number &&
+             data.description is string &&
+             data.amount is number &&
+             data.month is string;
+    }
+
+    function isValidVariableExpense(data) {
+      return data.keys().hasAll(['day', 'category', 'description', 'amount', 'month']) &&
+             data.day is number &&
+             data.category is string &&
+             data.description is string &&
+             data.amount is number &&
+             data.month is string;
+    }
+
+    function isValidInstallmentPlan(data) {
+      return data.keys().hasAll(['description', 'totalAmount', 'installments', 'startMonth', 'bank']) &&
+             data.description is string &&
+             data.totalAmount is number &&
+             data.installments is number &&
+             data.startMonth is string &&
+             data.bank is string;
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['name', 'amount', 'type', 'dollarRate', 'bank', 'active']) &&
+             data.name is string &&
+             data.amount is number &&
+             data.type in ['pesos', 'usd'] &&
+             data.dollarRate is number &&
+             data.active is bool;
+    }
+
+    function isValidInvestment(data) {
+      return data.keys().hasAll(['name', 'type']) &&
+             data.name is string && data.name.size() > 0 &&
+             data.type is string;
+    }
+
+    function isValidInstrument(data) {
+      return data.keys().hasAny(['name', 'symbol']) &&
+             data.name is string && data.name.size() > 0;
+    }
+
+    function isValidTransaction(data) {
+      return data.keys().hasAny(['type', 'date']) &&
+             data.type in ['suscripcion', 'actualizacion', 'rescate'] &&
+             data.date is string;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['pctFixed', 'pctVariable', 'pctSavings']) &&
+             data.pctFixed is number && data.pctVariable is number && data.pctSavings is number;
+    }
+
+    function isValidExchange(data) {
+       return data.keys().hasAll(['name', 'type', 'operationCurrency', 'dashboardCurrency', 'dollarReference']) &&
+              data.name is string && data.name.size() > 0 &&
+              data.type in ["Cripto", "Broker", "Banco", "Billetera virtual"];
+    }
+
+    function isValidNewInstrument(data) {
+      return data.keys().hasAll(['name', 'type']) &&
+             data.name is string && data.name.size() > 0;
+    }
+
+    function isValidNewTransaction(data) {
+      return data.keys().hasAll(['type', 'date']) &&
+             data.date is string;
+    }
+
+    // --- Routes ---
+    match /users/{userId} {
+      allow read, write: if isOwner(userId) && isValidId(userId);
+
+      match /exchanges/{exchangeId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidExchange(incoming());
+        allow update: if isOwner(userId);
+        allow delete: if isOwner(userId);
+
+        match /instruments/{instId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidNewInstrument(incoming());
+          allow update: if isOwner(userId);
+          allow delete: if isOwner(userId);
+
+          match /transactions/{txId} {
+            allow list: if isOwner(userId);
+            allow get: if isOwner(userId);
+            allow create: if isOwner(userId) && isValidNewTransaction(incoming());
+            allow update: if isOwner(userId);
+            allow delete: if isOwner(userId);
+          }
+        }
+      }
+
+      match /income/{incomeId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(incomeId);
+        allow create: if isOwner(userId) && isValidIncome(incoming());
+        allow update: if isOwner(userId) && isValidIncome(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /fixed_expenses/{expenseId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow create: if isOwner(userId) && isValidFixedExpense(incoming());
+        allow update: if isOwner(userId) && isValidFixedExpense(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /variable_expenses/{expenseId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(expenseId);
+        allow create: if isOwner(userId) && isValidVariableExpense(incoming());
+        allow update: if isOwner(userId) && isValidVariableExpense(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /installment_plans/{planId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(planId);
+        allow create: if isOwner(userId) && isValidInstallmentPlan(incoming());
+        allow update: if isOwner(userId) && isValidInstallmentPlan(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /subscriptions/{subId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(subId);
+        allow create: if isOwner(userId) && isValidSubscription(incoming());
+        allow update: if isOwner(userId) && isValidSubscription(incoming());
+        allow delete: if isOwner(userId);
+      }
+
+      match /investments/{invId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(invId);
+        allow create: if isOwner(userId) && isValidInvestment(incoming());
+        allow update: if isOwner(userId); // Simplified update for vehicle stats
+        allow delete: if isOwner(userId);
+
+        match /transactions/{txId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId) && isValidId(txId);
+          allow create: if isOwner(userId) && isValidTransaction(incoming());
+          allow update: if isOwner(userId) && isValidTransaction(incoming());
+          allow delete: if isOwner(userId);
+        }
+
+        match /instruments/{instId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId) && isValidId(instId);
+          allow create: if isOwner(userId) && isValidInstrument(incoming());
+          allow update: if isOwner(userId) && isValidInstrument(incoming());
+          allow delete: if isOwner(userId);
+
+          match /transactions/{txId} {
+            allow list: if isOwner(userId);
+            allow get: if isOwner(userId) && isValidId(txId);
+            allow create: if isOwner(userId) && isValidTransaction(incoming());
+            allow update: if isOwner(userId) && isValidTransaction(incoming());
+            allow delete: if isOwner(userId);
+          }
+        }
+      }
+
+      match /settings/config {
+        allow get: if isOwner(userId);
+        allow write: if isOwner(userId) && isValidSettings(incoming());
+      }
+    }
+  }
+}
